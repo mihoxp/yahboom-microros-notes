@@ -140,6 +140,43 @@ docker commit ros2 my-ros2:jazzy
 
 **不要刪掉 `microros-agent`。** 刪掉重建的話，`ros2` 也要跟著重建。
 
+### 把官方範例複製到容器
+
+新建的容器裡 `/ros_ws` 是空的。先從 [Yahboom 教學頁](https://www.yahboom.net/study/MicroROS-Board) 下載 `ROS_Source_Code.zip` 並解壓縮，再用 `docker cp` 複製整個資料夾（PowerShell）：
+
+```powershell
+docker cp "<解壓縮的位置>\ROS_Source_Code" ros2:/ros_ws/
+docker exec ros2 ls /ros_ws/ROS_Source_Code
+```
+
+格式是 `docker cp <來源> <容器名稱>:<容器內路徑>`，來源和目的地對調就是從容器複製回 Windows。重新複製會覆蓋容器裡同名的檔案，改過的範例要先備份。
+
+編譯並執行第一個範例：
+
+```powershell
+docker exec -it ros2 bash
+```
+
+```bash
+cd /ros_ws/ROS_Source_Code/yahboomcar_ros2_ws/yahboomcar_ws
+colcon build
+source install/setup.bash
+ros2 run pkg_helloworld_py helloworld      # 一直出現 Hello World 就成功，Ctrl+C 停止
+```
+
+每次開新視窗都要在工作區裡重新執行 `source install/setup.bash`，改過程式才需要重新 `colcon build`。
+
+| 資料夾 | 內容 | 在 Jazzy 上的狀況 |
+|---|---|---|
+| `yahboomcar_ros2_ws` | ROS 2 基礎教學：topic、service、action、TF | 8 個套件都能編譯，`helloworld` 可以執行 |
+| `yahboomcar_ws` | 小車功能：啟動、控制、雷達、導航 | 未測試 |
+| `imu_ws` | IMU 濾波 | 未測試 |
+| `gmapping_ws` | 雷達建圖 | 未測試 |
+
+- 官方範例是給 Humble 用的，在 Jazzy 上有些程式可能要修改
+- `yahboomcar_ws` 裡的 `robot_localization` 是空資料夾，要另外安裝：`apt update && apt install -y ros-jazzy-robot-localization`
+- 導航、多車和存地圖的部分檔案寫死了官方虛擬機的路徑，使用前要改
+
 ## 5. 操作小車
 
 ### 控制板發布的 topic
