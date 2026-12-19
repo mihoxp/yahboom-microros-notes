@@ -357,6 +357,39 @@ ros2 node list      # 應該會看到 /YB_Car_Node
 
 Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RViz 畫面，可以把螢幕接到 Pi，或改用 Foxglove。
 
+### 選用：改用 USB 序列模式
+
+控制板用 USB 線直接接 Pi，控制時不靠 Wi-Fi，也不受 IP 改變影響。
+
+> 這個模式還沒有測成功過：在 Windows 上經過 usbipd 接到 WSL 時，Agent 收不到封包，原因沒有查出來。建議先用 Wi-Fi 確認能動，再試這個模式。
+
+1. 控制板接上 Pi，確認有 `/dev/ttyUSB0`：
+
+   ```bash
+   ls -l /dev/ttyUSB*
+   ```
+
+2. 把 `config_robot.py` 裡的模式改成序列，執行後按 reset：
+
+   ```python
+   robot.set_car_type(robot.CAR_TYPE_RPI5)
+   ```
+
+   `config_robot.py` 和序列模式的 Agent 用的是同一個序列埠。之後要再改設定時，先執行 `docker stop microros-agent`。
+
+3. 刪掉 UDP 版的 Agent，改建序列版：
+
+   ```bash
+   docker rm -f microros-agent
+   docker run -d --name microros-agent --restart unless-stopped --net=host --ipc=host --device /dev/ttyUSB0 microros/micro-ros-agent:humble serial --dev /dev/ttyUSB0 -b 921600
+   ```
+
+   Pi 上的 `ros2` 容器用的是 `--net=host`，所以不用跟著重建。
+
+4. 按控制板的 reset，再用 `ros2 node list` 確認。
+
+要改回 Wi-Fi 時，把模式設回 `CAR_TYPE_COMPUTER`，並照前面的指令重建 UDP 版的 Agent。
+
 ## 參考資料
 
 - [Yahboom MicroROS-Board 教學](https://www.yahboom.net/study/MicroROS-Board)
