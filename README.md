@@ -294,6 +294,69 @@ pktmon etl2txt PktMon.etl -o pktmon.txt
 - **Serial 模式（`CAR_TYPE_RPI5`，921600）**：控制板有切換成 serial，但經過 usbipd 接到 WSL 的 Agent 收不到任何封包，原因沒有查出來
 - **Windows UDP 轉送到 WSL 裡的 Agent**：封包被防火牆擋掉，關閉 McAfee 防火牆後仍然收不到
 
+## 8. 移植到 Raspberry Pi 4
+
+> 這一節還沒有在 Pi 4 上實際測過，只確認了映像檔有 ARM64 版本。
+
+電腦是 amd64，Pi 是 ARM64，所以容器和 `docker commit` 出來的映像檔不能直接搬過去，要在 Pi 上重新建立。Pi 上不需要 usbipd 和 WSL。
+
+### 準備
+
+- 64 位元系統（Raspberry Pi OS 或 Ubuntu Server），`uname -m` 要顯示 `aarch64`
+- 建議 4 GB 以上記憶體、32 GB 以上 SD 卡、5V 3A 電源
+- 在路由器上幫 Pi 設定 DHCP 保留，Pi 和控制板要在同一個區域網路
+- 這裡改用 Humble，因為官方的建圖、導航範例是給 Humble 用的。ROS 2 在容器裡，Pi 的系統版本不用配合
+
+### 安裝 Docker
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER      # 重新登入後生效
+```
+
+### 建立容器
+
+```bash
+docker run -d --name microros-agent --restart unless-stopped --net=host --ipc=host microros/micro-ros-agent:humble udp4 --port 8090 -v4
+docker run -d --name ros2 --restart unless-stopped --net=host --ipc=host -e ROS_DOMAIN_ID=20 -v ~/ros_ws:/ros_ws ros:humble sleep infinity
+docker exec ros2 bash -c 'echo source /opt/ros/humble/setup.bash >> ~/.bashrc'
+```
+
+Linux 上可以直接用 `--net=host`。`--restart unless-stopped` 讓容器開機後自動啟動。
+
+### 複製官方範例
+
+在 Windows PowerShell 執行：
+
+```powershell
+scp -r "<解壓縮的位置>\ROS_Source_Code" <使用者>@<Pi的IP>:~/
+```
+
+在 Pi 上執行：
+
+```bash
+sudo mv ~/ROS_Source_Code ~/ros_ws/
+```
+
+進容器後重新 `colcon build`，電腦上編譯出來的 `build`、`install`、`log` 不能沿用。記憶體不夠時，一次只編譯一個套件：
+
+```bash
+MAKEFLAGS=-j1 colcon build --executor sequential
+```
+
+### 讓控制板改連 Pi
+
+照[第 2 節](#2-設定控制板)修改 `config_robot.py`，把 `set_udp_config` 的 IP 換成 Pi 的 IP，執行後按 reset。控制板一次只會連一個 Agent，改連 Pi 之後，電腦上的 Agent 就收不到資料。
+
+確認連線：
+
+```bash
+docker exec -it ros2 bash
+ros2 node list      # 應該會看到 /YB_Car_Node
+```
+
+Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RViz 畫面，可以把螢幕接到 Pi，或改用 Foxglove。
+
 ## 參考資料
 
 - [Yahboom MicroROS-Board 教學](https://www.yahboom.net/study/MicroROS-Board)
