@@ -392,6 +392,83 @@ Pi 重開後如果沒有連上，按一下控制板的 reset。
 
 Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RViz 畫面，可以把螢幕接到 Pi，或改用 Foxglove。
 
+### 舵機雲台
+
+| 接口 | 用途 | 角度範圍 |
+|---|---|---|
+| S1 | 左右 | -90 到 90 |
+| S2 | 上下 | -90 到 20 |
+
+插拔舵機前先關掉控制板電源，並確認 GND、電源、訊號的方向。先從小角度測試：
+
+```bash
+ros2 topic pub --once /servo_s1 std_msgs/msg/Int32 "{data: 20}"
+ros2 topic pub --once /servo_s2 std_msgs/msg/Int32 "{data: -20}"
+```
+
+### 手把控制
+
+使用 DragonRise USB 手把（`0079:181c`），接收器直接插在 Pi 上。官方程式不用修改。
+
+安裝 `joy`，並把官方範例複製到 Pi 的家目錄（`scp` 指令在 Windows PowerShell 執行）：
+
+```bash
+sudo apt install -y ros-humble-joy
+```
+
+```powershell
+scp -r "<解壓縮的位置>\ROS_Source_Code" <使用者>@<Pi的IP>:~/
+```
+
+編譯：
+
+```bash
+cd ~/ROS_Source_Code/yahboomcar_ws
+colcon build --packages-select yahboomcar_ctrl
+```
+
+開兩個視窗執行：
+
+```bash
+# 視窗 1：控制程式
+source ~/ROS_Source_Code/yahboomcar_ws/install/local_setup.bash
+ros2 run yahboomcar_ctrl yahboom_joy
+```
+
+```bash
+# 視窗 2：讀取手把
+ros2 run joy joy_node
+```
+
+| 按鍵 | 程式裡的編號 | 功能 | 用手把實測 |
+|---|---|---|---|
+| Y / A | `buttons[4]` / `buttons[0]` | 雲台往上 / 往下（S2） | 是 |
+| X / B | `buttons[3]` / `buttons[1]` | 雲台往左 / 往右（S1） | 是 |
+| 未確認 | `buttons[7]` | 解鎖 / 鎖定移動，間隔要 1 秒以上 | 否 |
+| 未確認 | `buttons[11]` | 蜂鳴器開 / 關 | 否 |
+| 搖桿 | `axes[1]` | 前進 / 後退，最高約 0.33 m/s | 否 |
+| 搖桿 | `axes[2]` | 左轉 / 右轉 | 否 |
+
+- 雲台不用解鎖就能控制，按住按鍵會連續轉動
+- 控制程式從 S1 = 0、S2 = -60 開始算，啟動前先確認雲台不會撞到東西
+- 標示「否」的項目只用模擬的手把訊號測過。按鍵編號可以用 `ros2 topic echo /joy` 查，從 0 開始算
+- 還沒裝馬達時，用 `ros2 topic echo /cmd_vel` 看搖桿的輸出
+- 小車移動時不要直接關掉控制程式，它不會先送出停止指令
+
+### 舵機和手把的疑難排解
+
+| 狀況 | 原因和處理方式 |
+|---|---|
+| Y / A 變成左右，X / B 變成上下 | S1 和 S2 的接頭插反了，關電源後對調 |
+| 舵機不動，控制板一直重新啟動 | 可能是舵機故障或電力不足。這次遇到時電池是 6.9 V，換新舵機、電池電壓 7.8 V 時正常 |
+| `RTPS_TRANSPORT_SHM Error ... open_and_lock_file failed` | 另一個 ROS 2 程式佔用了共享記憶體的編號，會自動改用別的，可以忽略 |
+
+判斷控制板有沒有重新啟動：每次重開，`client_key` 都會不一樣。
+
+```bash
+journalctl -u micro-ros-agent.service --since "-10 min" | grep "session established"
+```
+
 ### 選用：在 Pi 上用 Docker
 
 > 這個做法還沒有在 Pi 4 上實際測過，只確認了映像檔有 ARM64 版本。已經照上面裝好 Agent 的話不需要，兩個 Agent 也不能同時使用 8090。
