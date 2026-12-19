@@ -88,7 +88,20 @@ robot.set_car_type(robot.CAR_TYPE_COMPUTER)      # Wi-Fi UDP 模式
 robot.set_ros_domain_id(20)
 ```
 
-控制板接進 WSL 後執行：
+先照[第 1 節](#1-把控制板的-usb-序列埠接進-wsl)把控制板接進 WSL，再選一種方式執行。
+
+**方式 A：用容器執行**（PowerShell，不用在 WSL 裝任何東西）
+
+```powershell
+docker run -it --rm --device /dev/ttyUSB0 -v "<config_robot.py 所在的資料夾>:/fw" -w /fw python:3.12-slim bash -c "pip install -q pyserial && python3 config_robot.py"
+```
+
+- `-v` 把 Windows 的資料夾掛進容器，不用另外複製檔案
+- 出現找不到 `/dev/ttyUSB0` 的錯誤，代表控制板沒有接進 WSL，要重新 `attach`
+- 不要把 `--device` 加進平常用的 `ros2` 容器，沒接控制板時容器可能會無法啟動
+- 已測試用這種方式讀取控制板參數，寫入還沒有實際測過
+
+**方式 B：在 WSL 裡執行**
 
 ```bash
 sudo apt install -y python3-serial
@@ -255,6 +268,7 @@ python3 -m esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 115200 write_flash 
 | Agent 沒有出現 `session established` | 按控制板的 reset；確認電腦 IP 和控制板裡的 Agent IP 相同 |
 | ping 得到控制板，Agent 卻收不到封包 | 把 Wi-Fi 的網路設定檔改成「私人網路」，並確認防火牆允許 Docker。換 Wi-Fi 後 Windows 可能又把它設成「公用」 |
 | Agent 已連線，`ros2 node list` 卻是空的 | 確認 `ROS_DOMAIN_ID` 是 20，而且指令是在 `ros2` 容器裡執行 |
+| `/YB_Car_Node` 出現兩次 | 可能是控制板重開前的舊連線還留在 Agent 裡，資料仍然正常。想清掉就依序 `docker restart microros-agent`、`docker restart ros2`，再按 reset |
 | WSL 裡的 ROS 2 看不到 topic | WSL 和容器的網路是分開的，改用 `docker exec -it ros2 bash` |
 | `The container name "/ros2" is already in use` | 容器已經存在，用 `docker exec -it ros2 bash` 進入 |
 | `VBoxUsbMon driver is not correctly installed` | 先 `winget uninstall` 再 `install` usbipd-win，然後重新開機。`install --force` 修不好 |
