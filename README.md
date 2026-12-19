@@ -3,6 +3,8 @@
 用 Windows 上的 Docker Desktop 執行 micro-ROS Agent 和 ROS 2，透過 Wi-Fi（UDP）連接 Yahboom MicroROS 控制板（ESP32-S3），
 包含踩到的坑（尤其是 **防火牆擋封包** 和 **WSL 看不到 topic**）。
 
+**有 Raspberry Pi 4 的話，建議直接看[第 8 節](#8-改用-raspberry-pi-4建議)**，設定比較簡單，資料也比較穩定。
+
 ```
 控制板 ──Wi-Fi UDP 8090──> Windows ──> 容器 microros-agent
                                          │ 共用網路
@@ -99,7 +101,7 @@ docker run -it --rm --device /dev/ttyUSB0 -v "<config_robot.py 所在的資料�
 - `-v` 把 Windows 的資料夾掛進容器，不用另外複製檔案
 - 出現找不到 `/dev/ttyUSB0` 的錯誤，代表控制板沒有接進 WSL，要重新 `attach`
 - 不要把 `--device` 加進平常用的 `ros2` 容器，沒接控制板時容器可能會無法啟動
-- 已測試用這種方式讀取控制板參數，寫入還沒有實際測過
+- 已測試用這種方式讀取控制板參數，從容器寫入還沒有實際測過（在 Pi 上直接執行已經寫入成功）
 
 **方式 B：在 WSL 裡執行**
 
@@ -294,27 +296,116 @@ pktmon etl2txt PktMon.etl -o pktmon.txt
 - **Serial 模式（`CAR_TYPE_RPI5`，921600）**：控制板有切換成 serial，但經過 usbipd 接到 WSL 的 Agent 收不到任何封包，原因沒有查出來
 - **Windows UDP 轉送到 WSL 裡的 Agent**：封包被防火牆擋掉，關閉 McAfee 防火牆後仍然收不到
 
-## 8. 移植到 Raspberry Pi 4
+## 8. 改用 Raspberry Pi 4（建議）
 
-> 這一節還沒有在 Pi 4 上實際測過，只確認了映像檔有 ARM64 版本。
+Pi 上不需要 Docker、usbipd 和 WSL，也沒有 Windows 防火牆的問題。已在以下環境測試成功：
 
-電腦是 amd64，Pi 是 ARM64，所以容器和 `docker commit` 出來的映像檔不能直接搬過去，要在 Pi 上重新建立。Pi 上不需要 usbipd 和 WSL。
+| 項目 | 設定 |
+|---|---|
+| 硬體 | Raspberry Pi 4 Model B，8 GB |
+| 系統 | Ubuntu 22.04.5，64 位元，ufw 沒有啟用 |
+| ROS 2 | Humble，直接裝在系統上 |
+| Agent | `micro_ros_agent`，UDP 8090，用 systemd 開機自動啟動 |
 
-### 準備
+實測頻率和官方規格相符，`/imu` 也比 Windows + Docker 時（14–20 Hz）穩定：
 
-- 64 位元系統（Raspberry Pi OS 或 Ubuntu Server），`uname -m` 要顯示 `aarch64`
-- 建議 4 GB 以上記憶體、32 GB 以上 SD 卡、5V 3A 電源
-- 在路由器上幫 Pi 設定 DHCP 保留，Pi 和控制板要在同一個區域網路
-- 這裡改用 Humble，因為官方的建圖、導航範例是給 Humble 用的。ROS 2 在容器裡，Pi 的系統版本不用配合
+| Topic | 實測 |
+|---|---|
+| `/imu` | 25 Hz |
+| `/scan` | 12.5 Hz |
+| `/odom_raw` | 11 Hz |
 
-### 安裝 Docker
+在路由器上幫 Pi 設定 DHCP 保留，Pi 和控制板要在同一個區域網路。
+
+### 環境變數
+
+加到 `~/.bashrc`：
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/uros_ws/install/local_setup.bash
+export ROS_DOMAIN_ID=20
+export ROS_LOCALHOST_ONLY=0
+```
+
+### 安裝 Agent
+
+測試用的 Pi 之前就裝好了 Agent，以下是 [micro_ros_setup](https://github.com/micro-ROS/micro_ros_setup) 的標準步驟，這次沒有重新執行：
+
+```bash
+mkdir -p ~/uros_ws/src && cd ~/uros_ws
+git clone -b humble https://github.com/micro-ROS/micro_ros_setup.git src/micro_ros_setup
+rosdep update && rosdep install --from-paths src --ignore-src -y
+colcon build && source install/local_setup.bash
+ros2 run micro_ros_setup create_agent_ws.sh
+ros2 run micro_ros_setup build_agent.sh
+```
+
+### 開機自動啟動 Agent
+
+建立 `/etc/systemd/system/micro-ros-agent.service`，`<使用者>` 換成 Pi 的帳號：
+
+```ini
+[Unit]
+Description=micro-ROS Agent (UDP 8090)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=<使用者>
+Environment=ROS_DOMAIN_ID=20
+Environment=ROS_LOCALHOST_ONLY=0
+ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source /home/<使用者>/uros_ws/install/local_setup.bash && exec ros2 run micro_ros_agent micro_ros_agent udp4 --port 8090'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now micro-ros-agent.service
+```
+
+### 讓控制板改連 Pi
+
+把控制板的 USB 接到 Pi，使用者要在 `dialout` 群組裡。照[第 2 節](#2-設定控制板)修改 `config_robot.py`，把 `set_udp_config` 的 IP 換成 Pi 的 IP，直接在 Pi 上執行，再按 reset：
+
+```bash
+sudo apt install -y python3-serial
+python3 config_robot.py
+```
+
+控制板一次只會連一個 Agent，改連 Pi 之後，電腦上的 Agent 就收不到資料。
+
+### 確認連線
+
+```bash
+journalctl -u micro-ros-agent.service | grep "session established" | tail -1
+ros2 node list      # 應該會看到 /YB_Car_Node
+ros2 topic hz /imu
+```
+
+Pi 重開後如果沒有連上，按一下控制板的 reset。
+
+Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RViz 畫面，可以把螢幕接到 Pi，或改用 Foxglove。
+
+### 選用：在 Pi 上用 Docker
+
+> 這個做法還沒有在 Pi 4 上實際測過，只確認了映像檔有 ARM64 版本。已經照上面裝好 Agent 的話不需要，兩個 Agent 也不能同時使用 8090。
+
+適合系統不是 Ubuntu 22.04、不方便直接安裝 Humble 的情況。電腦是 amd64，Pi 是 ARM64，所以電腦上的容器和 `docker commit` 出來的映像檔不能直接搬過去，要在 Pi 上重新建立。系統要是 64 位元，`uname -m` 顯示 `aarch64`。
+
+安裝 Docker：
 
 ```bash
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER      # 重新登入後生效
 ```
 
-### 建立容器
+建立容器：
 
 ```bash
 docker run -d --name microros-agent --restart unless-stopped --net=host --ipc=host microros/micro-ros-agent:humble udp4 --port 8090 -v4
@@ -324,15 +415,13 @@ docker exec ros2 bash -c 'echo source /opt/ros/humble/setup.bash >> ~/.bashrc'
 
 Linux 上可以直接用 `--net=host`。`--restart unless-stopped` 讓容器開機後自動啟動。
 
-### 複製官方範例
-
-在 Windows PowerShell 執行：
+把官方範例複製到 Pi（在 Windows PowerShell 執行）：
 
 ```powershell
 scp -r "<解壓縮的位置>\ROS_Source_Code" <使用者>@<Pi的IP>:~/
 ```
 
-在 Pi 上執行：
+再移進容器的工作區（在 Pi 上執行）：
 
 ```bash
 sudo mv ~/ROS_Source_Code ~/ros_ws/
@@ -343,19 +432,6 @@ sudo mv ~/ROS_Source_Code ~/ros_ws/
 ```bash
 MAKEFLAGS=-j1 colcon build --executor sequential
 ```
-
-### 讓控制板改連 Pi
-
-照[第 2 節](#2-設定控制板)修改 `config_robot.py`，把 `set_udp_config` 的 IP 換成 Pi 的 IP，執行後按 reset。控制板一次只會連一個 Agent，改連 Pi 之後，電腦上的 Agent 就收不到資料。
-
-確認連線：
-
-```bash
-docker exec -it ros2 bash
-ros2 node list      # 應該會看到 /YB_Car_Node
-```
-
-Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RViz 畫面，可以把螢幕接到 Pi，或改用 Foxglove。
 
 ### 選用：改用 USB 序列模式
 
@@ -375,9 +451,15 @@ Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RV
    robot.set_car_type(robot.CAR_TYPE_RPI5)
    ```
 
-   `config_robot.py` 和序列模式的 Agent 用的是同一個序列埠。之後要再改設定時，先執行 `docker stop microros-agent`。
+   `config_robot.py` 和序列模式的 Agent 用的是同一個序列埠。之後要再改設定時，要先停掉 Agent。
 
-3. 刪掉 UDP 版的 Agent，改建序列版：
+3. 啟動序列版的 Agent。直接裝在系統上的話：
+
+   ```bash
+   ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyUSB0 -b 921600
+   ```
+
+   用 Docker 的話，刪掉 UDP 版的 Agent，改建序列版：
 
    ```bash
    docker rm -f microros-agent
@@ -388,7 +470,7 @@ Windows 上的容器在 NAT 後面，通常看不到 Pi 上的 topic。要看 RV
 
 4. 按控制板的 reset，再用 `ros2 node list` 確認。
 
-要改回 Wi-Fi 時，把模式設回 `CAR_TYPE_COMPUTER`，並照前面的指令重建 UDP 版的 Agent。
+要改回 Wi-Fi 時，把模式設回 `CAR_TYPE_COMPUTER`，並改回 UDP 版的 Agent。
 
 ## 參考資料
 
