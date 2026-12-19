@@ -1,0 +1,250 @@
+# Yahboom MicroROS 控制板 + Windows 11 + Docker + ROS 2 Jazzy 設定筆記
+
+用 Windows 上的 Docker Desktop 執行 micro-ROS Agent 和 ROS 2，透過 Wi-Fi（UDP）連接 Yahboom MicroROS 控制板（ESP32-S3），
+包含踩到的坑（尤其是 **防火牆擋封包** 和 **WSL 看不到 topic**）。
+
+```
+控制板 ──Wi-Fi UDP 8090──> Windows ──> 容器 microros-agent
+                                         │ 共用網路
+                                         └── 容器 ros2（ros:jazzy）
+```
+
+## 環境
+
+| 項目 | 版本 / 設定 |
+|---|---|
+| 控制板 | Yahboom MicroROS 控制板，ESP32-S3，4 MB flash，CP210x（`10c4:ea60`） |
+| 韌體 | 出廠韌體 `microROS_Robot_V2.0.0.bin` |
+| 電腦 | Windows 11、Docker Desktop、WSL 2（Ubuntu 24.04，NAT 模式） |
+| Agent | `microros/micro-ros-agent:jazzy`，UDP 8090 |
+| ROS 2 | `ros:jazzy`，`ROS_DOMAIN_ID=20`（控制板預設值） |
+
+文中的 `<電腦IP>`、`<WiFi名稱>`、`<WiFi密碼>`、`<BUSID>` 請換成自己的值。
+
+## 快速使用（設定完成後）
+
+每次開機後，先開 Docker Desktop，再依序執行：
+
+```powershell
+docker start microros-agent
+docker restart ros2
+```
+
+按一下控制板的 **reset**，然後進入 ROS 2：
+
+```powershell
+docker exec -it ros2 bash
+```
+
+```bash
+ros2 node list      # 看到 /YB_Car_Node 就是連上了
+```
+
+## 1. 把控制板的 USB 序列埠接進 WSL
+
+只有設定參數或燒錄韌體時才需要。平常用 Wi-Fi 連線，不需要這一步。
+
+安裝 [usbipd-win](https://github.com/dorssel/usbipd-win)（系統管理員 PowerShell）：
+
+```powershell
+winget install --exact dorssel.usbipd-win
+```
+
+找出控制板的 BUSID，綁定後接進 WSL：
+
+```powershell
+usbipd list
+usbipd bind --busid <BUSID>              # 系統管理員，只要做一次
+usbipd attach --wsl --busid <BUSID>      # 一般權限，WSL 要先開著
+```
+
+如果出現 `USB filter 'UsbDk' is known to be incompatible`，綁定時要加 `--force`。
+
+在 WSL 確認裝置，並加入 `dialout` 群組（重新登入後生效）：
+
+```bash
+ls -l /dev/ttyUSB*
+sudo usermod -aG dialout $USER
+```
+
+- 拔線、切換控制板電源或重新開機後會斷開，要重新 `attach`
+- 還給 Windows 使用：
+
+  ```powershell
+  usbipd detach --busid <BUSID>
+  usbipd unbind --busid <BUSID>            # 系統管理員，用過 --force 的話一定要做
+  ```
+
+## 2. 設定控制板
+
+從 [Yahboom 教學頁](https://www.yahboom.net/study/MicroROS-Board) 的 Download → Firmware And Code 取得 `config_robot.py`。
+
+**先改檔案最下面的參數再執行。** 直接執行的話，控制板的 Wi-Fi 會被改成範例值 `ssid123`：
+
+```python
+robot.set_wifi_config("<WiFi名稱>", "<WiFi密碼>")
+robot.set_udp_config([192, 168, 0, 101], 8090)   # 改成 <電腦IP>
+robot.set_car_type(robot.CAR_TYPE_COMPUTER)      # Wi-Fi UDP 模式
+robot.set_ros_domain_id(20)
+```
+
+控制板接進 WSL 後執行：
+
+```bash
+sudo apt install -y python3-serial
+python3 config_robot.py
+```
+
+檢查印出來的值是否正確，再按一下 **reset** 套用設定。
+
+- 如果每一項都是 `None`，代表控制板上不是出廠韌體，見[第 6 節](#6-燒錄出廠韌體需要時)
+- 電腦的 IP 變了就會連不上，建議在路由器上幫電腦設定 DHCP 保留
+- **改好的 `config_robot.py` 裡有 Wi-Fi 密碼，不要上傳到 GitHub**
+- 出廠韌體開機時會把 Wi-Fi 密碼以明文印到序列埠，分享開機 log 前要先刪掉
+
+## 3. 建立 Agent 容器（只做一次）
+
+```powershell
+docker run -d --name microros-agent -p 8090:8090/udp microros/micro-ros-agent:jazzy udp4 --port 8090 -v4
+```
+
+按一下控制板的 reset，大約 10 秒後確認連線：
+
+```powershell
+docker logs microros-agent 2>&1 | Select-String "session established"
+```
+
+官方教學用的是 `--net=host`，那是給 Linux 虛擬機用的。在 Windows 的 Docker Desktop 上改用 `-p 8090:8090/udp`。
+
+## 4. 建立 ROS 2 容器（只做一次）
+
+```powershell
+docker run -d --name ros2 --net=container:microros-agent -e ROS_DOMAIN_ID=20 -v ros2_ws:/ros_ws ros:jazzy sleep infinity
+docker exec ros2 bash -c 'echo source /opt/ros/jazzy/setup.bash >> ~/.bashrc'
+```
+
+- 沒有加 `--rm`，所以退出或重新開機後，設定和安裝的套件都會保留
+- `--net=container:microros-agent` 讓它和 Agent 共用網路，這樣才看得到 topic
+- 要開幾個視窗都用 `docker exec -it ros2 bash`，`exit` 只會離開那個視窗
+
+| 動作 | 安裝的套件、設定 | `/ros_ws` 裡的檔案 |
+|---|---|---|
+| `exit`、重新開機、`docker stop` | 保留 | 保留 |
+| `docker rm ros2` | 消失 | 保留（在 volume `ros2_ws` 裡） |
+
+套件裝好後可以存成映像檔備份：
+
+```powershell
+docker commit ros2 my-ros2:jazzy
+```
+
+**不要刪掉 `microros-agent`。** 刪掉重建的話，`ros2` 也要跟著重建。
+
+## 5. 操作小車
+
+### 控制板發布的 topic
+
+| Topic | 型別 | 說明 |
+|---|---|---|
+| `/odom_raw` | `nav_msgs/msg/Odometry` | 里程計，11 Hz |
+| `/imu` | `sensor_msgs/msg/Imu` | IMU，25 Hz |
+| `/scan` | `sensor_msgs/msg/LaserScan` | 雷達，12 Hz |
+| `/battery` | `std_msgs/msg/UInt16` | 電池電壓 × 10，例如 `82` 是 8.2 V |
+
+頻率是 Yahboom 文件上的數值。實測 `/imu` 經過 Wi-Fi 大約 14–20 Hz。
+
+### 控制板接收的 topic
+
+| Topic | 型別 | 說明 |
+|---|---|---|
+| `/cmd_vel` | `geometry_msgs/msg/Twist` | 控制移動 |
+| `/beep` | `std_msgs/msg/UInt16` | `0` 關閉，`1` 一直響，`>=10` 響指定的毫秒數 |
+| `/servo_s1` | `std_msgs/msg/Int32` | 舵機 S1，-90 到 90 度 |
+| `/servo_s2` | `std_msgs/msg/Int32` | 舵機 S2，-90 到 20 度 |
+
+### 指令範例
+
+**第一次測試移動前，先把小車架高，讓輪子離開桌面。**
+
+```bash
+# 看資料
+ros2 topic echo /battery
+ros2 topic hz /imu
+
+# 前進 0.2 m/s，Ctrl+C 停止送指令，然後執行下面的停車
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.2}, angular: {z: 0.0}}"
+
+# 停車
+ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist "{}"
+
+# 蜂鳴器響 300 毫秒
+ros2 topic pub --once /beep std_msgs/msg/UInt16 "{data: 300}"
+
+# 舵機 S1 轉到 30 度
+ros2 topic pub --once /servo_s1 std_msgs/msg/Int32 "{data: 30}"
+```
+
+鍵盤遙控：
+
+```bash
+apt update && apt install -y ros-jazzy-teleop-twist-keyboard
+ros2 run teleop_twist_keyboard teleop_twist_keyboard
+```
+
+## 6. 燒錄出廠韌體（需要時）
+
+在 WSL 裡操作，需要 [esptool](https://github.com/espressif/esptool)（這裡用的是 4.11）。
+
+先備份整個 flash，大約 6 分鐘：
+
+```bash
+python3 -m esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 115200 read_flash 0 0x400000 backup.bin
+```
+
+再燒錄出廠韌體。它是合併過的完整映像檔，所以位址是 `0x0`：
+
+```bash
+python3 -m esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 115200 write_flash --verify 0x0 microROS_Robot_V2.0.0.bin
+```
+
+- 經過 usbipd 用 921600 讀取會出現 `Corrupt data`，改用 115200 就正常
+- 備份檔裡含有 Wi-Fi 密碼，不要上傳到 GitHub
+- 還原時把 `backup.bin` 用同樣的方式燒到 `0x0`
+
+## 7. 疑難排解
+
+| 狀況 | 原因和處理方式 |
+|---|---|
+| Agent 沒有出現 `session established` | 按控制板的 reset；確認電腦 IP 和控制板裡的 Agent IP 相同 |
+| ping 得到控制板，Agent 卻收不到封包 | 把 Wi-Fi 的網路設定檔改成「私人網路」，並確認防火牆允許 Docker。換 Wi-Fi 後 Windows 可能又把它設成「公用」 |
+| Agent 已連線，`ros2 node list` 卻是空的 | 確認 `ROS_DOMAIN_ID` 是 20，而且指令是在 `ros2` 容器裡執行 |
+| WSL 裡的 ROS 2 看不到 topic | WSL 和容器的網路是分開的，改用 `docker exec -it ros2 bash` |
+| `The container name "/ros2" is already in use` | 容器已經存在，用 `docker exec -it ros2 bash` 進入 |
+| `VBoxUsbMon driver is not correctly installed` | 先 `winget uninstall` 再 `install` usbipd-win，然後重新開機。`install --force` 修不好 |
+| 控制板一直停在重置狀態、ping 不到 | 可能有程式佔用序列埠（例如 Thonny），關掉後按 reset |
+| `wsl --shutdown` 沒有反應 | 系統管理員執行 `taskkill /f /im wslservice.exe` |
+| WSL 設成 `networkingMode=mirrored` 後卡住 | 在 `.wslconfig` 註解掉那一行，改回 NAT。這台電腦移除 VMware、關閉 VPN 後仍然會卡住 |
+
+檢查封包有沒有到達電腦（系統管理員 PowerShell）：
+
+```powershell
+pktmon filter remove
+pktmon filter add UDP8090 -t UDP -p 8090
+pktmon start -c
+# 等 30 秒
+pktmon stop
+pktmon etl2txt PktMon.etl -o pktmon.txt
+```
+
+在 `pktmon.txt` 裡搜尋 `DropReason`。出現 `INET: receive inspection` 就是被防火牆擋掉了。
+
+### 沒有成功的方法
+
+- **Serial 模式（`CAR_TYPE_RPI5`，921600）**：控制板有切換成 serial，但經過 usbipd 接到 WSL 的 Agent 收不到任何封包，原因沒有查出來
+- **Windows UDP 轉送到 WSL 裡的 Agent**：封包被防火牆擋掉，關閉 McAfee 防火牆後仍然收不到
+
+## 參考資料
+
+- [Yahboom MicroROS-Board 教學](https://www.yahboom.net/study/MicroROS-Board)
+- [micro-ROS Agent](https://github.com/micro-ROS/micro-ROS-Agent)
+- [usbipd-win](https://github.com/dorssel/usbipd-win)

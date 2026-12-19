@@ -1,0 +1,8 @@
+# 可能含有 Wi-Fi 密碼
+config_robot.py
+*.bin
+*.log
+
+# pktmon 擷取檔
+*.etl
+pktmon.txt
